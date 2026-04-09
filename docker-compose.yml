@@ -1,0 +1,43 @@
+version: "3.9"
+
+# =============================================================================
+# Docker Compose — Local Development & Testing
+# =============================================================================
+
+services:
+  track-publisher:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: track-publisher
+    restart: unless-stopped
+    ports:
+      - "${WS_PORT:-8765}:${WS_PORT:-8765}"
+    environment:
+      - WS_HOST=0.0.0.0
+      - WS_PORT=${WS_PORT:-8765}
+      - PUBLISH_INTERVAL=${PUBLISH_INTERVAL:-1.0}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    # --- Security Hardening ---
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 100
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    healthcheck:
+      test: ["/app/healthcheck.sh"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

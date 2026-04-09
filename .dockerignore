@@ -1,0 +1,66 @@
+# =============================================================================
+# .dockerignore — Minimise build context & prevent secret leakage
+# =============================================================================
+
+# Version control
+.git
+.gitignore
+
+# CI/CD
+.github/
+.gitlab-ci.yml
+
+# Infrastructure
+terraform/
+*.tf
+*.tfstate
+*.tfstate.backup
+*.tfvars
+.terraform/
+
+# Documentation
+*.md
+docs/
+LICENSE
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Python artifacts
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Environment & secrets (CRITICAL)
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.p12
+secrets/
+
+# Test artifacts
+tests/
+test/
+coverage/
+.coverage
+htmlcov/
+
+# Temporary files
+tmp/
+temp/
+*.log

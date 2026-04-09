@@ -1,0 +1,377 @@
+# =============================================================================
+# CI/CD Pipeline — Track Object Publisher (WebSocket)
+# =============================================================================
+# Pipeline Steps:
+#   (a) Build Docker Image
+#   (b) Security Scan (Trivy)
+#   (c) Health Check Verification
+#   (d) Push to Container Registry (ECR)
+#   (e) Deploy to Simulation Environment
+# =============================================================================
+
+name: "Track Publisher — Build, Scan & Deploy"
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+
+env:
+  IMAGE_NAME: track-publisher
+  AWS_REGION: ap-southeast-1
+  ECR_REPOSITORY: track-publisher
+  WS_PORT: 8765
+
+# Izinkan hanya 1 deployment concurrent per branch
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+# Minimal permissions (least-privilege)
+permissions:
+  contents: read
+  security-events: write   # Untuk upload SARIF results
+  id-token: write          # Untuk OIDC authentication ke AWS
+
+jobs:
+  # =========================================================================
+  # Job 1: Build Docker Image
+  # =========================================================================
+  build:
+    name: "🔨 Build Docker Image"
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.version }}
+      image_digest: ${{ steps.build.outputs.digest }}
+
+    steps:
+      - name: "📥 Checkout source code"
+        uses: actions/checkout@v4
+
+      - name: "🏷️ Generate image metadata & tags"
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: |
+            ${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha,prefix=
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: "🐳 Set up Docker Buildx"
+        uses: docker/setup-buildx-action@v3
+
+      - name: "🔨 Build Docker image"
+        id: build
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Dockerfile
+          push: false
+          load: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            BUILD_DATE=${{ github.event.head_commit.timestamp }}
+            VCS_REF=${{ github.sha }}
+
+      - name: "💾 Save image as artifact"
+        run: |
+          docker save ${{ env.IMAGE_NAME }}:latest > /tmp/image.tar
+
+      - name: "📤 Upload image artifact"
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-image
+          path: /tmp/image.tar
+          retention-days: 1
+
+  # =========================================================================
+  # Job 2: Security Scan (Trivy)
+  # =========================================================================
+  security-scan:
+    name: "🔒 Security Scan (Trivy)"
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+      - name: "📥 Checkout source code"
+        uses: actions/checkout@v4
+
+      - name: "📥 Download image artifact"
+        uses: actions/download-artifact@v4
+        with:
+          name: docker-image
+          path: /tmp
+
+      - name: "📦 Load Docker image"
+        run: docker load < /tmp/image.tar
+
+      - name: "🔍 Run Trivy vulnerability scan (Critical & High)"
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: "${{ env.IMAGE_NAME }}:latest"
+          format: "table"
+          exit-code: "1"                    # Gagalkan pipeline jika HIGH/CRITICAL
+          ignore-unfixed: true
+          vuln-type: "os,library"
+          severity: "CRITICAL,HIGH"
+          timeout: "10m"
+
+      - name: "📊 Run Trivy scan — SARIF output (untuk GitHub Security tab)"
+        uses: aquasecurity/trivy-action@master
+        if: always()
+        with:
+          image-ref: "${{ env.IMAGE_NAME }}:latest"
+          format: "sarif"
+          output: "trivy-results.sarif"
+          ignore-unfixed: true
+          vuln-type: "os,library"
+          severity: "CRITICAL,HIGH,MEDIUM"
+
+      - name: "📤 Upload SARIF to GitHub Security"
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: "trivy-results.sarif"
+
+      - name: "📋 Run Trivy config scan (Dockerfile best practices)"
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: "config"
+          scan-ref: "."
+          format: "table"
+          exit-code: "0"                    # Warning saja, tidak gagalkan
+          severity: "CRITICAL,HIGH,MEDIUM"
+
+      - name: "🔐 Run Trivy secret scan"
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          format: "table"
+          exit-code: "1"                    # Gagalkan jika ada secrets
+          scanners: "secret"
+
+  # =========================================================================
+  # Job 3: Health Check Verification
+  # =========================================================================
+  health-check:
+    name: "🏥 Health Check Verification"
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+      - name: "📥 Checkout source code"
+        uses: actions/checkout@v4
+
+      - name: "📥 Download image artifact"
+        uses: actions/download-artifact@v4
+        with:
+          name: docker-image
+          path: /tmp
+
+      - name: "📦 Load Docker image"
+        run: docker load < /tmp/image.tar
+
+      - name: "🚀 Start Track Publisher container"
+        run: |
+          docker run -d \
+            --name track-publisher-test \
+            --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            -e WS_HOST=0.0.0.0 \
+            -e WS_PORT=${{ env.WS_PORT }} \
+            -e LOG_LEVEL=DEBUG \
+            -p ${{ env.WS_PORT }}:${{ env.WS_PORT }} \
+            ${{ env.IMAGE_NAME }}:latest
+
+      - name: "⏳ Wait for service startup"
+        run: sleep 10
+
+      - name: "📋 Show container logs"
+        run: docker logs track-publisher-test
+
+      - name: "🏥 Run health check script"
+        run: |
+          chmod +x scripts/healthcheck.sh
+          bash scripts/healthcheck.sh 127.0.0.1 ${{ env.WS_PORT }} 10
+
+      - name: "✅ Verify WebSocket data streaming"
+        run: |
+          # Install Python WebSocket client untuk verifikasi
+          pip install websockets
+
+          python3 -c "
+          import asyncio
+          import websockets
+          import json
+          import sys
+
+          async def verify():
+              uri = 'ws://127.0.0.1:${{ env.WS_PORT }}'
+              try:
+                  async with websockets.connect(uri, open_timeout=10) as ws:
+                      # Terima minimal 1 pesan track data
+                      message = await asyncio.wait_for(ws.recv(), timeout=15)
+                      data = json.loads(message)
+
+                      # Validasi struktur data
+                      assert 'tracks' in data, 'Missing tracks field'
+                      assert len(data['tracks']) > 0, 'Empty tracks array'
+
+                      track = data['tracks'][0]
+                      required_fields = ['id', 'type', 'callsign', 'latitude',
+                                         'longitude', 'altitude_ft', 'heading_deg',
+                                         'speed_knots', 'timestamp']
+                      for field in required_fields:
+                          assert field in track, f'Missing field: {field}'
+
+                      print(f'✅ Data streaming verified — received {len(data[\"tracks\"])} track objects')
+                      print(f'   Sample: {track[\"callsign\"]} ({track[\"type\"]}) at '
+                            f'({track[\"latitude\"]}, {track[\"longitude\"]})')
+                      sys.exit(0)
+
+              except Exception as e:
+                  print(f'❌ Verification failed: {e}', file=sys.stderr)
+                  sys.exit(1)
+
+          asyncio.run(verify())
+          "
+
+      - name: "🧹 Cleanup test container"
+        if: always()
+        run: |
+          docker stop track-publisher-test || true
+          docker rm track-publisher-test || true
+
+  # =========================================================================
+  # Job 4: Push to Registry (ECR)
+  # =========================================================================
+  push-registry:
+    name: "📦 Push to ECR"
+    runs-on: ubuntu-latest
+    needs: [build, security-scan, health-check]
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+
+    steps:
+      - name: "📥 Download image artifact"
+        uses: actions/download-artifact@v4
+        with:
+          name: docker-image
+          path: /tmp
+
+      - name: "📦 Load Docker image"
+        run: docker load < /tmp/image.tar
+
+      - name: "🔑 Configure AWS credentials (OIDC)"
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: "🔐 Login to Amazon ECR"
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: "🏷️ Tag & Push image to ECR"
+        env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+        run: |
+          # Tag dengan SHA commit
+          IMAGE_TAG="${GITHUB_SHA::8}"
+          FULL_IMAGE="${ECR_REGISTRY}/${ECR_REPOSITORY}"
+
+          docker tag ${IMAGE_NAME}:latest ${FULL_IMAGE}:${IMAGE_TAG}
+          docker tag ${IMAGE_NAME}:latest ${FULL_IMAGE}:latest
+
+          # Push kedua tags
+          docker push ${FULL_IMAGE}:${IMAGE_TAG}
+          docker push ${FULL_IMAGE}:latest
+
+          echo "✅ Pushed: ${FULL_IMAGE}:${IMAGE_TAG}"
+          echo "✅ Pushed: ${FULL_IMAGE}:latest"
+
+          # Simpan untuk job berikutnya
+          echo "FULL_IMAGE=${FULL_IMAGE}" >> $GITHUB_ENV
+          echo "IMAGE_TAG=${IMAGE_TAG}" >> $GITHUB_ENV
+
+  # =========================================================================
+  # Job 5: Deploy to Simulation Environment
+  # =========================================================================
+  deploy:
+    name: "🚀 Deploy to Simulation"
+    runs-on: ubuntu-latest
+    needs: push-registry
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: simulation
+      url: "ws://${{ secrets.DEPLOY_HOST }}:8765"
+
+    steps:
+      - name: "📥 Checkout source code"
+        uses: actions/checkout@v4
+
+      - name: "🔑 Configure AWS credentials"
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: "🚀 Deploy via SSH"
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ec2-user
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script: |
+            set -euxo pipefail
+
+            # Login ke ECR
+            aws ecr get-login-password --region ${{ env.AWS_REGION }} | \
+                docker login --username AWS --password-stdin ${{ secrets.ECR_REGISTRY }}
+
+            IMAGE="${{ secrets.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${GITHUB_SHA::8}"
+
+            # Pull image baru
+            docker pull ${IMAGE}
+
+            # Stop & remove container lama (jika ada)
+            docker stop track-publisher || true
+            docker rm track-publisher || true
+
+            # Run container baru dengan hardened settings
+            docker run -d \
+                --name track-publisher \
+                --restart unless-stopped \
+                --read-only \
+                --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+                --cap-drop ALL \
+                --security-opt no-new-privileges:true \
+                --pids-limit 100 \
+                --memory 256m \
+                --memory-swap 256m \
+                --cpus 0.5 \
+                -e WS_HOST=0.0.0.0 \
+                -e WS_PORT=${{ env.WS_PORT }} \
+                -e LOG_LEVEL=INFO \
+                -p ${{ env.WS_PORT }}:${{ env.WS_PORT }} \
+                ${IMAGE}
+
+            # Verifikasi deployment
+            sleep 10
+            docker ps | grep track-publisher
+            echo "✅ Deployment berhasil!"
