@@ -1,43 +1,74 @@
-# Track Object Publisher — DevOps Infrastructure
+<p align="center">
+  <h1 align="center">🛰️ Track Object Publisher</h1>
+  <p align="center">
+    <strong>Real-Time Tactical Object Streaming via WebSocket</strong>
+  </p>
+  <p align="center">
+    Secure · Containerized · Infrastructure-Ready · Fully Automated
+  </p>
+</p>
 
-Service backend berbasis WebSocket yang nge-stream koordinat track object (kawan/lawan) ke semua subscriber secara real-time. Repo ini isinya bukan cuma app-nya, tapi juga full stack infra: Docker, Terraform, CI/CD pipeline, sampe health check script.
-
-Ini Proof of Concept, jadi app-nya dummy — tapi infra-nya serius. Treat this as production-ready foundation.
-
----
-
-## Apa Isi Repo Ini
-
-```
-.
-├── app/
-│   ├── app.py                 # websocket publisher, python asyncio
-│   └── requirements.txt
-├── scripts/
-│   ├── healthcheck.sh         # socket health check (TCP + WS handshake)
-│   └── docker-run.sh          # referensi docker run flags yang hardened
-├── terraform/
-│   ├── main.tf                # VPC, EC2, SG, IAM, ECR — semua di sini
-│   ├── variables.tf
-│   ├── outputs.tf
-│   ├── terraform.tfvars       # env: simulation
-│   └── templates/
-│       └── user_data.sh       # bootstrap script buat EC2
-├── .github/workflows/
-│   └── deploy.yml             # CI/CD pipeline (GitHub Actions)
-├── Dockerfile                 # multi-stage, hardened
-├── docker-compose.yml         # buat local dev
-├── .dockerignore
-└── .gitignore
-```
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.12-blue?logo=python&logoColor=white" alt="Python">
+  <img src="https://img.shields.io/badge/Docker-Multi--Stage-2496ED?logo=docker&logoColor=white" alt="Docker">
+  <img src="https://img.shields.io/badge/Terraform-AWS-844FBA?logo=terraform&logoColor=white" alt="Terraform">
+  <img src="https://img.shields.io/badge/CI%2FCD-GitHub%20Actions-2088FF?logo=githubactions&logoColor=white" alt="CI/CD">
+  <img src="https://img.shields.io/badge/Security-Military%20Grade-critical?logo=shield&logoColor=white" alt="Security">
+</p>
 
 ---
 
-## Soal App-nya
+## Overview
 
-Publisher sederhana pake `websockets` library (Python). Dia generate 5 track object — 3 friendly, 2 hostile — terus broadcast koordinatnya tiap detik ke semua client yang connect.
+**Track Object Publisher** adalah layanan backend berbasis WebSocket yang dirancang untuk memancarkan koordinat *Track Object* (Kawan/Lawan) secara real-time kepada seluruh subscriber yang terhubung. Layanan ini dibangun dengan pendekatan **security-first** dan dilengkapi infrastruktur DevOps end-to-end yang siap digunakan pada environment simulasi maupun production.
 
-Data yang di-stream formatnya JSON:
+Repository ini mencakup empat pilar utama:
+
+| Pilar | Deskripsi |
+|-------|-----------|
+| 🐳 **Containerization** | Dockerfile multi-stage dengan praktik keamanan tingkat lanjut (Military Grade) |
+| 🏗️ **Infrastructure as Code** | Terraform configuration untuk provisioning AWS (VPC, EC2, Security Group, ECR) |
+| 🏥 **Health Check** | Script verifikasi koneksi socket dengan two-phase checking (TCP + WebSocket Handshake) |
+| ⚙️ **CI/CD Pipeline** | GitHub Actions pipeline: Build → Security Scan → Health Check → Push → Deploy |
+
+---
+
+## Architecture
+
+```
+                    ┌─────────────────────────────────────────────────┐
+                    │              AWS Cloud (ap-southeast-1)         │
+                    │                                                 │
+                    │   ┌─────────────────────────────────────────┐   │
+                    │   │           VPC (10.0.0.0/16)             │   │
+                    │   │                                         │   │
+                    │   │   ┌─────────────────────────────────┐   │   │
+                    │   │   │    Public Subnet (10.0.1.0/24)  │   │   │
+                    │   │   │                                 │   │   │
+  Subscribers ─────────────────▶  EC2 (t2.micro)             │   │   │
+    :8765 (WS)      │   │   │    ├── Docker Container        │   │   │
+                    │   │   │    │   └── Track Publisher      │   │   │
+  Admin ────────────────────────▶│       (non-root, r/o fs)   │   │   │
+    :22 (SSH)       │   │   │    └── CloudWatch Agent         │   │   │
+                    │   │   └─────────────────────────────────┘   │   │
+                    │   │                                         │   │
+                    │   │          Security Group                 │   │
+                    │   │     IN:  22 (SSH), 8765 (WS)           │   │
+                    │   │     OUT: 443, 80, 53/udp               │   │
+                    │   └─────────────────────────────────────────┘   │
+                    │                                                 │
+                    │   ┌──────────────┐    ┌──────────────────────┐  │
+                    │   │  ECR         │    │  IAM Role            │  │
+                    │   │  (Registry)  │    │  (Least Privilege)   │  │
+                    │   └──────────────┘    └──────────────────────┘  │
+                    └─────────────────────────────────────────────────┘
+```
+
+---
+
+## Data Format
+
+Setiap cycle, layanan memancarkan data track object dalam format JSON berikut:
 
 ```json
 {
@@ -46,8 +77,8 @@ Data yang di-stream formatnya JSON:
       "id": "TRK-001",
       "type": "FRIENDLY",
       "callsign": "ALPHA-1",
-      "latitude": -6.2088,
-      "longitude": 106.8456,
+      "latitude": -6.208800,
+      "longitude": 106.845600,
       "altitude_ft": 35000,
       "heading_deg": 270.5,
       "speed_knots": 450,
@@ -57,215 +88,333 @@ Data yang di-stream formatnya JSON:
 }
 ```
 
-Koordinat-nya di-randomize dikit tiap cycle biar keliatan gerak. Bukan simulator beneran, tapi cukup buat ngetes infra pipeline end-to-end.
-
-Config lewat env vars:
-
-| Env Var | Default | Keterangan |
-|---------|---------|------------|
-| `WS_HOST` | `0.0.0.0` | Bind address |
-| `WS_PORT` | `8765` | Port WebSocket |
-| `PUBLISH_INTERVAL` | `1.0` | Interval broadcast (detik) |
-| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+Secara default, layanan memancarkan **5 track object** (3 Friendly, 2 Hostile) dengan koordinat yang diperbarui setiap 1 detik.
 
 ---
 
-## 1. Containerization
+## Project Structure
 
-### Kenapa Dockerfile-nya Ribet?
-
-Karena konteksnya military-grade. Bukan sekadar `FROM python → COPY → CMD` terus kelar.
-
-Yang diterapin:
-
-- **Multi-stage build** (3 stage). Stage pertama install deps, stage kedua hardening OS, stage ketiga cuma runtime. Build tools ga ikut ke image final — jadi attack surface kecil.
-- **Non-root user**. App jalan sebagai `appuser` (UID 10001). Kalau somehow ada RCE, attacker ga dapet root.
-- **SUID/SGID bit di-strip semua**. Ga ada binary yang bisa privilege escalation lewat setuid.
-- **Shell di-disable**. User selain root shell-nya di-point ke `/usr/sbin/nologin`. Attacker gabisa spawn shell.
-- **Read-only filesystem**. Di Dockerfile permission 555, di runtime mount `--read-only`. Attacker gabisa nulis file.
-- **No pip cache**. `--no-cache-dir` biar image bersih dan kecil.
-
-Runtime-nya juga di-lock:
-```bash
-docker run \
-    --read-only \
-    --cap-drop ALL \
-    --security-opt no-new-privileges:true \
-    --pids-limit 100 \
-    --memory 256m \
-    --cpus 0.5 \
-    ...
 ```
-
-`cap-drop ALL` itu artinya container ga punya Linux capability sama sekali. Ga bisa `chown`, ga bisa bind privileged port, ga bisa apa-apa selain jalanin app. Dikombinasi `no-new-privileges`, child process juga gabisa escalate.
-
-### Build & Run Lokal
-
-```bash
-# pake compose, paling gampang
-docker compose up --build -d
-docker compose logs -f
-
-# atau manual
-docker build -t track-publisher .
-docker run -d -p 8765:8765 --name tp track-publisher
+devops-len/
+│
+├── app/
+│   ├── app.py                          # Application source code
+│   └── requirements.txt               # Python dependencies
+│
+├── scripts/
+│   ├── healthcheck.sh                  # Two-phase socket health check
+│   └── docker-run.sh                   # Hardened docker run reference
+│
+├── terraform/
+│   ├── main.tf                         # Core infrastructure definition
+│   ├── variables.tf                    # Input variable declarations
+│   ├── outputs.tf                      # Output value declarations
+│   ├── terraform.tfvars                # Environment-specific values
+│   └── templates/
+│       └── user_data.sh                # EC2 instance bootstrap
+│
+├── .github/workflows/
+│   └── deploy.yml                      # CI/CD pipeline definition
+│
+├── Dockerfile                          # Multi-stage container build
+├── docker-compose.yml                  # Local development environment
+├── .dockerignore                       # Build context exclusion rules
+└── .gitignore
 ```
-
-### Test Connect
-
-```bash
-# install dulu kalau belum
-pip install websockets
-
-python3 -c "
-import asyncio, websockets, json
-async def test():
-    async with websockets.connect('ws://localhost:8765') as ws:
-        msg = json.loads(await ws.recv())
-        print(json.dumps(msg, indent=2))
-asyncio.run(test())
-"
-```
-
-Kalau keluar JSON track data, berarti jalan.
 
 ---
 
-## 2. Infrastructure as Code (Terraform)
+## 1 · Containerization
 
-Terraform-nya provisioning di AWS, pake resource yang Free Tier eligible:
+### Military-Grade Security Implementation
 
-- **VPC** — biar ga nebeng default VPC. Ada subnet, internet gateway, route table sendiri.
-- **EC2 t2.micro** — Amazon Linux 2023. Cukup buat PoC.
-- **Security Group** — ini yang penting. Cuma buka port yang perlu:
-  - Ingress: `22` (SSH, dari IP admin aja), `8765` (WebSocket)
-  - Egress: `443` (HTTPS buat pull image), `80` (package repo), `53/udp` (DNS)
-  - Sisanya? **Implicit deny.** Ga ada port lain yang terbuka.
-- **IAM Role** — least privilege. EC2 cuma boleh pull dari ECR sama nulis ke CloudWatch. Ga lebih.
-- **ECR** — container registry. Image immutable (tag gabisa di-overwrite), auto-scan tiap push, encrypted at rest.
+Dockerfile menggunakan arsitektur **multi-stage build** dengan tiga tahap terisolasi untuk meminimalkan attack surface pada image final.
 
-EC2-nya juga di-hardening:
-- **IMDSv2 wajib** — ini buat nge-block SSRF attack yang coba hit metadata endpoint (169.254.169.254). Banyak breach gara-gara ini, jadi kita enforce v2 yang pake token.
-- **EBS encrypted** — volume disk dienkripsi.
+```
+┌──────────────┐      ┌──────────────┐      ┌──────────────┐
+│   BUILDER    │      │   HARDENED   │      │   RUNTIME    │
+│              │      │              │      │              │
+│ Install deps │─────▶│ OS patching  │─────▶│ Copy app     │
+│ ke venv      │      │ SUID removal │      │ Set perms    │
+│              │      │ Shell disable│      │ Non-root usr │
+│              │      │ Create user  │      │ HEALTHCHECK  │
+└──────────────┘      └──────────────┘      └──────────────┘
+  (discarded)           (inherited)           (final image)
+```
 
-### Cara Pake
+#### Checklist Keamanan
+
+| Kategori | Kontrol | Keterangan |
+|----------|---------|------------|
+| **Image** | Multi-stage build | Build tools tidak masuk ke image final |
+| **Image** | OS patches applied | `apt-get upgrade` pada build time |
+| **Image** | Minimal footprint | Cache, docs, man pages dihapus |
+| **Access** | Non-root execution | UID 10001, GID 10001 |
+| **Access** | Shell disabled | `/usr/sbin/nologin` untuk seluruh user |
+| **Access** | SUID/SGID removed | Privilege escalation via binary dicegah |
+| **Filesystem** | Read-only permissions | Application files di-set 555 |
+| **Filesystem** | COPY --chown | File ownership langsung non-root |
+| **Supply Chain** | .dockerignore | Secrets dan infra code tidak masuk build context |
+| **Observability** | HEALTHCHECK directive | Docker daemon auto-detect service failure |
+| **Traceability** | OCI-standard labels | Image metadata untuk audit trail |
+
+#### Runtime Hardening
+
+Saat container dijalankan, diterapkan kontrol keamanan tambahan di level runtime:
+
+```
+--read-only                              Filesystem tidak dapat ditulis
+--tmpfs /tmp:rw,noexec,nosuid,size=64m   Temporary storage tanpa execute permission
+--cap-drop ALL                           Seluruh Linux capabilities dicabut
+--security-opt no-new-privileges:true    Privilege escalation pada child process dicegah
+--pids-limit 100                         Proteksi terhadap fork bomb
+--memory 256m --memory-swap 256m         Batas resource memory (tanpa swap overflow)
+--cpus 0.5                               Batas resource CPU
+```
+
+---
+
+## 2 · Infrastructure as Code
+
+### AWS Resource Provisioning
+
+Terraform configuration mem-provisioning infrastruktur berikut pada AWS region `ap-southeast-1` (Singapore):
+
+| Resource | Spesifikasi | Keterangan |
+|----------|-------------|------------|
+| **VPC** | `10.0.0.0/16` | Isolated network, DNS enabled |
+| **Subnet** | `10.0.1.0/24` (public) | Single AZ untuk PoC |
+| **Internet Gateway** | Attached ke VPC | Akses internet outbound |
+| **EC2 Instance** | `t2.micro` | Free Tier eligible, Amazon Linux 2023 |
+| **Security Group** | Strict ingress/egress | Hanya port yang diperlukan |
+| **IAM Role** | Least-privilege | ECR pull + CloudWatch logs saja |
+| **ECR Repository** | Immutable tags | Auto-scan, encrypted, lifecycle policy |
+
+### Security Group Rules
+
+Hanya port yang diperlukan yang dibuka. Seluruh traffic lainnya di-deny secara implisit.
+
+| Direction | Port | Protocol | Source | Fungsi |
+|-----------|------|----------|--------|--------|
+| Ingress | 22 | TCP | Admin CIDRs | Remote management (SSH) |
+| Ingress | 8765 | TCP | Subscriber CIDRs | WebSocket data stream |
+| Egress | 443 | TCP | `0.0.0.0/0` | Image pull, OS updates |
+| Egress | 80 | TCP | `0.0.0.0/0` | Package repositories |
+| Egress | 53 | UDP | `0.0.0.0/0` | DNS resolution |
+
+### Instance-Level Security
+
+- **IMDSv2 Enforced** — Instance Metadata Service v2 (token-based) diwajibkan untuk mencegah serangan SSRF
+- **Encrypted EBS Volume** — Root volume dienkripsi menggunakan AES-256
+- **Automated Bootstrap** — User data script menginstall Docker dan menjalankan container dengan hardened flags
+
+### Penggunaan
 
 ```bash
 cd terraform/
 
-# init provider
 terraform init
-
-# liat dulu mau ngapain
 terraform plan -var-file="terraform.tfvars"
-
-# apply
 terraform apply -var-file="terraform.tfvars"
 
-# selesai, liat output
+# Output: instance IP, WebSocket endpoint, ECR URL
 terraform output
-# → instance_public_ip = "x.x.x.x"
-# → websocket_endpoint = "ws://x.x.x.x:8765"
 ```
 
-> **Catatan**: `allowed_ssh_cidrs` dan `allowed_ws_cidrs` defaultnya `0.0.0.0/0`. Ini buat dev aja. Di production **harus** diganti IP spesifik. Jangan lupa.
+> ⚠️ Variable `allowed_ssh_cidrs` dan `allowed_ws_cidrs` harus diubah dari `0.0.0.0/0` ke IP spesifik sebelum deployment ke environment production.
 
 ---
 
-## 3. Health Check
+## 3 · Health Check Script
 
-File: `scripts/healthcheck.sh`
+### Two-Phase Socket Verification
 
-Bukan sekadar `curl http://localhost/health`. Ini service WebSocket, jadi health check-nya harus verifikasi di level socket.
+Health check dirancang khusus untuk layanan berbasis socket, dengan dua tahap verifikasi:
 
-**2 tahap:**
+```
+Phase 1: TCP Connectivity          Phase 2: WebSocket Handshake
+┌─────────────────────────┐        ┌─────────────────────────────────┐
+│                         │        │                                 │
+│  nc / ncat / python3    │───OK──▶│  HTTP Upgrade Request (RFC 6455)│
+│  connect ke HOST:PORT   │        │  → Expect: 101 Switching Proto  │
+│                         │        │                                 │
+└────────────┬────────────┘        └──────────────┬──────────────────┘
+             │                                    │
+         FAIL → exit 1                        FAIL → exit 1
+                                              OK   → exit 0
+```
 
-1. **TCP check** — port-nya kebuka ga? Pake `nc -z` (atau `ncat`, atau `/dev/tcp`, atau fallback ke `python3` — script auto-detect mana yang available).
-2. **WebSocket handshake** — kirim HTTP Upgrade request sesuai RFC 6455, terus cek response-nya `101 Switching Protocols`. Kalau bukan 101, berarti service-nya ada tapi ga bener.
+| Fitur | Detail |
+|-------|--------|
+| Multi-tool support | Otomatis mendeteksi `nc`, `ncat`, `/dev/tcp`, atau `python3` |
+| Configurable timeout | Default 5 detik, dapat disesuaikan via parameter atau environment variable |
+| RFC 6455 compliance | Handshake verification sesuai standar WebSocket protocol |
+| Exit code standard | `0` (healthy) / `1` (unhealthy) — kompatibel dengan Docker HEALTHCHECK |
+| Reusable | Digunakan secara konsisten di Dockerfile, Docker Compose, dan CI/CD pipeline |
 
-Exit code:
-- `0` → healthy, port terbuka dan handshake sukses
-- `1` → unhealthy, entah port mati, timeout, atau handshake gagal
+### Penggunaan
 
 ```bash
-# default: 127.0.0.1:8765, timeout 5s
-./healthcheck.sh
+# Default configuration
+./scripts/healthcheck.sh
 
-# custom
-./healthcheck.sh 10.0.1.50 8765 10
+# Custom target
+./scripts/healthcheck.sh 192.168.1.100 8765 10
 
-# atau lewat env var
-WS_HOST=10.0.1.50 WS_PORT=8765 HC_TIMEOUT=3 ./healthcheck.sh
+# Via environment variables
+WS_HOST=10.0.1.50 WS_PORT=8765 HC_TIMEOUT=3 ./scripts/healthcheck.sh
 ```
 
-Script ini juga dipake di Dockerfile `HEALTHCHECK` dan di CI/CD pipeline. Satu script, dipake di mana-mana.
-
 ---
 
-## 4. CI/CD Pipeline
+## 4 · CI/CD Pipeline
 
-File: `.github/workflows/deploy.yml`
+### Pipeline Overview
 
-Pipeline ini trigger di push ke `main`/`develop` dan tag `v*`. Ada 5 job, sequential dimana perlu:
+GitHub Actions workflow yang merangkai seluruh proses dari build hingga deployment:
 
 ```
-Build Image ──┬──→ Security Scan (Trivy) ──┬──→ Push to ECR ──→ Deploy
-              └──→ Health Check ────────────┘
+ Push / PR                                                          Simulation
+ (main, develop, v*)                                                Environment
+       │                                                                 │
+       ▼                                                                 ▼
+ ┌───────────┐     ┌────────────────┐     ┌───────────┐     ┌───────────────────┐
+ │   BUILD   │────▶│ SECURITY SCAN  │────▶│  PUSH TO  │────▶│     DEPLOY TO     │
+ │   Image   │  │  │    (Trivy)     │  │  │    ECR    │     │    SIMULATION     │
+ └───────────┘  │  └────────────────┘  │  └───────────┘     └───────────────────┘
+                │  ┌────────────────┐  │
+                └─▶│ HEALTH CHECK   │──┘
+                   │ Verification   │
+                   └────────────────┘
 ```
 
-### Job breakdown:
+### Job Detail
 
-**Build** — Build Docker image pake Buildx, cache di GitHub Actions cache. Image di-save jadi artifact biar bisa dipake job lain.
+| Job | Fungsi | Trigger |
+|-----|--------|---------|
+| **Build** | Build Docker image via Buildx, caching enabled, simpan sebagai artifact | Semua push & PR |
+| **Security Scan** | Trivy: vulnerability scan, config scan, secret scan, SARIF report | Semua push & PR |
+| **Health Check** | Start container, jalankan healthcheck.sh, verifikasi data streaming | Semua push & PR |
+| **Push to ECR** | Tag image (SHA + latest), push ke Amazon ECR | `main` branch & `v*` tags |
+| **Deploy** | SSH ke EC2, pull image baru, run container dengan hardened flags | `main` branch only |
 
-**Security Scan** — Trivy jalanin 4 scan:
-- Vulnerability scan (CRITICAL + HIGH → gagalin pipeline)
-- SARIF output (muncul di GitHub Security tab)
-- Config scan (cek Dockerfile best practices)
-- Secret scan (ada hardcoded credential? → gagalin pipeline)
+### Security Scanning Detail
 
-Ini bukan basa-basi. Kalau ada CVE severity HIGH di dependency, pipeline stop. Ga ada image yang push ke registry kalau ga lolos scan.
+Pipeline menjalankan empat jenis scan untuk memastikan image aman sebelum di-push:
 
-**Health Check** — Start container di runner, tunggu startup, jalanin `healthcheck.sh`, terus verifikasi data streaming beneran jalan. Bukan cuma "containernya nyala" tapi "datanya beneran keluar dan formatnya bener".
+| Scan | Severity | Aksi jika ditemukan |
+|------|----------|---------------------|
+| Vulnerability scan | CRITICAL, HIGH | ❌ Pipeline gagal |
+| Secret scan | Semua | ❌ Pipeline gagal |
+| Config scan | CRITICAL, HIGH, MEDIUM | ⚠️ Warning (tidak gagal) |
+| SARIF report | Semua | 📊 Upload ke GitHub Security tab |
 
-**Push to ECR** — Login pake OIDC (ga ada AWS key yang hardcoded di secrets, way more secure). Tag pake SHA commit + `latest`. Cuma jalan di `main` branch sama version tags.
+### Pipeline Security Controls
 
-**Deploy** — SSH ke EC2, pull image baru, stop container lama, start yang baru. Container di-run pake hardened flags yang sama kayak di local. Pake GitHub Environment `simulation` buat approval gate kalau perlu.
+- **OIDC Authentication** — Tidak ada AWS credentials yang disimpan sebagai hardcoded secret
+- **Least-privilege permissions** — Workflow hanya meminta `contents: read` dan `security-events: write`
+- **Concurrency control** — Maksimal 1 deployment per branch, in-progress dibatalkan otomatis
+- **Environment gates** — Job deploy menggunakan GitHub Environment untuk approval workflow
 
-### Secrets yang perlu di-set di GitHub:
+### Required Secrets
 
-| Secret | Isi |
-|--------|-----|
-| `AWS_ROLE_ARN` | ARN dari IAM Role buat OIDC auth |
-| `DEPLOY_HOST` | IP publik EC2 |
-| `DEPLOY_SSH_KEY` | Private key SSH |
-| `ECR_REGISTRY` | URL ECR (misal `123456789.dkr.ecr.ap-southeast-1.amazonaws.com`) |
-
----
-
-## Security Summary
-
-Kalau ditanya "keamanannya gimana", ini ringkasannya per layer:
-
-| Layer | Yang Diterapkan |
-|-------|----------------|
-| **Supply chain** | Trivy scan, ECR scan on push, image tag immutability, `.dockerignore` |
-| **Image** | Multi-stage build, non-root, SUID removed, minimal base |
-| **Runtime** | Read-only FS, `cap-drop ALL`, `no-new-privileges`, resource limits |
-| **Network** | Security Group strict, hanya port 22 & 8765, egress filtered |
-| **Infra** | IMDSv2 enforced, encrypted EBS, IAM least-privilege |
-| **CI/CD** | OIDC auth (no hardcoded creds), secret scanning, SARIF reporting |
-
-Defense in depth. Kalau satu layer jebol, masih ada layer lain.
+| Secret | Keterangan |
+|--------|------------|
+| `AWS_ROLE_ARN` | IAM Role ARN untuk OIDC authentication |
+| `DEPLOY_HOST` | Public IP atau hostname target EC2 instance |
+| `DEPLOY_SSH_KEY` | Private SSH key untuk remote deployment |
+| `ECR_REGISTRY` | ECR registry URL |
 
 ---
 
-## Notes
+## Quick Start
 
-- Ini PoC. App-nya dummy, datanya random. Tapi pipeline dan infra-nya production-quality.
-- Terraform state defaultnya local. Buat tim, pake S3 backend + DynamoDB lock (confignya udah ada di `main.tf`, tinggal uncomment).
-- WebSocket-nya belum TLS. Buat production, tambahin reverse proxy (Nginx/Caddy) atau terminate TLS di load balancer.
-- Monitoring belum di-setup. Next step: CloudWatch Alarms atau Prometheus + Grafana.
+### Prasyarat
+
+- Docker Engine ≥ 20.10
+- Docker Compose ≥ 2.0
+- Python ≥ 3.10 (untuk testing)
+
+### Menjalankan Secara Lokal
+
+```bash
+# Clone repository
+git clone <repository-url>
+cd devops-len
+
+# Build dan jalankan
+docker compose up --build -d
+
+# Verifikasi layanan berjalan
+docker compose ps
+docker compose logs -f track-publisher
+
+# Test koneksi WebSocket
+pip install websockets
+python3 -c "
+import asyncio, websockets, json
+async def test():
+    async with websockets.connect('ws://localhost:8765') as ws:
+        data = json.loads(await ws.recv())
+        print(json.dumps(data, indent=2))
+asyncio.run(test())
+"
+
+# Jalankan health check
+bash scripts/healthcheck.sh 127.0.0.1 8765 5
+
+# Hentikan layanan
+docker compose down
+```
 
 ---
 
-*Last updated: April 2026*
+## Configuration
+
+| Environment Variable | Default | Deskripsi |
+|----------------------|---------|-----------|
+| `WS_HOST` | `0.0.0.0` | Bind address WebSocket server |
+| `WS_PORT` | `8765` | Port WebSocket server |
+| `PUBLISH_INTERVAL` | `1.0` | Interval broadcast dalam detik |
+| `LOG_LEVEL` | `INFO` | Level logging (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+
+---
+
+## Security at Every Layer
+
+```
+┌─────────────────────────────────────────────────────────┐
+│  LAYER 5: CI/CD PIPELINE                                │
+│  OIDC auth · Secret scan · Vulnerability scan · SARIF   │
+├─────────────────────────────────────────────────────────┤
+│  LAYER 4: ACCESS CONTROL                                │
+│  IAM least-privilege · SSH key auth · OIDC federation   │
+├─────────────────────────────────────────────────────────┤
+│  LAYER 3: NETWORK                                       │
+│  Security Group (strict) · VPC isolation · IMDSv2       │
+├─────────────────────────────────────────────────────────┤
+│  LAYER 2: CONTAINER RUNTIME                             │
+│  Read-only FS · CAP_DROP ALL · no-new-privileges        │
+│  Resource limits (CPU/Memory/PIDs)                      │
+├─────────────────────────────────────────────────────────┤
+│  LAYER 1: CONTAINER IMAGE                               │
+│  Multi-stage build · Non-root · SUID removed            │
+│  Minimal base · Encrypted registry · Immutable tags     │
+└─────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Roadmap
+
+- [ ] TLS termination untuk WebSocket (WSS)
+- [ ] Monitoring & alerting (CloudWatch Alarms / Prometheus + Grafana)
+- [ ] Terraform remote backend (S3 + DynamoDB state locking)
+- [ ] Horizontal scaling dengan ECS Fargate atau EKS
+- [ ] Integration testing suite dalam pipeline
+
+---
+
+<p align="center">
+  <sub>Built for simulation environments · Production-grade infrastructure · April 2026</sub>
+</p>
